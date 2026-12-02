@@ -30,6 +30,16 @@ class _ControlledSettingsService extends MockSettingsService {
     }
     await super.setRequireExtensionManagementAuthorization(value);
   }
+
+  Completer<void>? hostNamesGate;
+  bool failHostNames = false;
+
+  @override
+  Future<void> setAllowedHostNames(List<String> names) async {
+    await hostNamesGate?.future;
+    if (failHostNames) throw StateError('simulated host names write failure');
+    await super.setAllowedHostNames(names);
+  }
 }
 
 class _RecordingLauncher extends Fake
@@ -158,6 +168,40 @@ void main() {
         'proxy.home.arpa',
       ]);
     });
+  });
+
+  group('allowed host names after leaving the page', () {
+    for (final fail in [false, true]) {
+      testWidgets('a ${fail ? 'failed' : 'finished'} save reports nothing', (
+        tester,
+      ) async {
+        await useStoredMode(requireAuthorization: true);
+        settingsService
+          ..hostNamesGate = Completer<void>()
+          ..failHostNames = fail;
+        await pumpSecurityPage(tester);
+        await tester.enterText(
+          find.byKey(const Key('allowedHostNames')),
+          'decent.lan',
+        );
+        await tester.ensureVisible(find.text('Save host names'));
+        await tester.tap(find.text('Save host names'));
+        await tester.pump();
+
+        await tester.pumpWidget(
+          ScaffoldMessenger(child: ShadApp(home: const Text('elsewhere'))),
+        );
+        settingsService.hostNamesGate!.complete();
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Could not save the host names.'), findsNothing);
+        expect(
+          await settingsService.allowedHostNames(),
+          fail ? isEmpty : ['decent.lan'],
+        );
+      });
+    }
   });
 
   group('mode display', () {
