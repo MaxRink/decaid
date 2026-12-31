@@ -291,7 +291,7 @@ class SettingsHandler {
           });
         }
       }
-      if (allowedHostNames != null) {
+      if (allowedHostNames != null && await mayManageExtensions(request)) {
         await _controller.setAllowedHostNames(allowedHostNames);
       }
       if (json.containsKey('chargingMode')) {

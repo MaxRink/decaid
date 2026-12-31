@@ -48,12 +48,14 @@ class _SecurityPageState extends State<SecurityPage> {
     }
     try {
       await widget.controller.setAllowedHostNames({...names.nonNulls}.toList());
+      if (!mounted) return;
       _hostNames.text = widget.controller.allowedHostNames.join(', ');
       messenger.showSnackBar(
         const SnackBar(content: Text('Allowed host names saved.')),
       );
     } catch (error, stackTrace) {
       _log.warning('Saving allowed host names failed', error, stackTrace);
+      if (!mounted) return;
       messenger.showSnackBar(
         const SnackBar(content: Text('Could not save the host names.')),
       );
