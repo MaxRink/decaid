@@ -3,7 +3,9 @@
 import argparse
 import html
 import json
+import math
 import os
+import statistics
 import sys
 from pathlib import Path
 
@@ -184,11 +186,37 @@ def _escape(value):
     )
 
 
-def suites_over_limit(report, max_active_ms):
+def active_time_limit_ms(report, max_active_ms, top_factor=None, top_count=10):
+    """Return the active-time limit for this run.
+
+    The absolute floor catches a slow suite on a normally fast runner. Shared
+    runners sometimes slow down together, so an optional run-relative ceiling
+    also allows a multiple of the median active time of the slowest suites.
+    It is only applied when at least ``top_count`` suites have active time, so
+    a tiny or partial run stays governed by the absolute floor.
+    """
+    limit = max_active_ms
+    if top_factor is None:
+        return limit
+    active = sorted(
+        (
+            item["active_ms"]
+            for item in report["files"]
+            if item["active_ms"] is not None and item["active_ms"] > 0
+        ),
+        reverse=True,
+    )
+    if len(active) < top_count or top_count < 1:
+        return limit
+    baseline = statistics.median(active[:top_count])
+    relative_limit = math.ceil(baseline * top_factor)
+    return max(limit, relative_limit)
+
+
+def suites_over_limit(report, max_active_ms, top_factor=None, top_count=10):
+    limit = active_time_limit_ms(report, max_active_ms, top_factor, top_count)
     return [
-        item
-        for item in report["files"]
-        if (item["active_ms"] or 0) > max_active_ms
+        item for item in report["files"] if (item["active_ms"] or 0) > limit
     ]
 
 
@@ -305,6 +333,27 @@ def main(argv=None):
             "this many ms. Suppresses the markdown summary."
         ),
     )
+    parser.add_argument(
+        "--max-active-top-factor",
+        type=float,
+        default=None,
+        help=(
+            "With --max-active-ms, also allow up to this multiple of the "
+            "median active time of the --top-count slowest test files, to "
+            "absorb shared-runner slowdown without hiding a suite that "
+            "regresses relative to its peers."
+        ),
+    )
+    parser.add_argument(
+        "--top-count",
+        type=int,
+        default=10,
+        help=(
+            "Number of slowest test files used for the run-relative "
+            "baseline (default: 10). The relative ceiling applies only when "
+            "at least this many files have active time."
+        ),
+    )
     args = parser.parse_args(argv)
     try:
         with args.events.open(encoding="utf-8", errors="replace") as events:
@@ -323,11 +372,28 @@ def main(argv=None):
     if args.max_active_ms is not None:
         if report is None:
             return 0
-        offenders = suites_over_limit(report, args.max_active_ms)
+        limit = active_time_limit_ms(
+            report,
+            args.max_active_ms,
+            args.max_active_top_factor,
+            args.top_count,
+        )
+        offenders = suites_over_limit(
+            report,
+            args.max_active_ms,
+            args.max_active_top_factor,
+            args.top_count,
+        )
         if offenders:
+            basis = f"{limit} ms active-time limit"
+            if args.max_active_top_factor is not None and limit > args.max_active_ms:
+                basis += (
+                    f" (absolute floor {args.max_active_ms} ms; "
+                    f"{args.max_active_top_factor:g}x median of the "
+                    f"{args.top_count} slowest suites)"
+                )
             print(
-                f"{len(offenders)} test suite(s) exceed the "
-                f"{args.max_active_ms} ms active-time limit:",
+                f"{len(offenders)} test suite(s) exceed the {basis}:",
                 file=sys.stderr,
             )
             for item in offenders:
