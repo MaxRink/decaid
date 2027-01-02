@@ -334,6 +334,84 @@ class SummarizeFlutterTestsTest(unittest.TestCase):
                 )
         self.assertEqual(exit_code, 0)
 
+    def _run_gate(self, active_ms_by_file, *extra_args):
+        lines = [_event("start", time=0)]
+        test_id = 1
+        for index, active_ms in enumerate(active_ms_by_file):
+            lines.append(_suite(index, f"test/suite_{index}_test.dart"))
+            lines.append(
+                _test_start(test_id, index, "runs", 1000 * test_id)
+            )
+            lines.append(
+                _test_done(test_id, 1000 * test_id + active_ms)
+            )
+            test_id += 1
+        lines.append(_event("done", time=1000000, success=True))
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            events = os.path.join(temporary_directory, "events.json")
+            with open(events, "w", encoding="utf-8") as events_file:
+                events_file.write("\n".join(lines))
+            with mock.patch.dict(
+                os.environ, {"GITHUB_STEP_SUMMARY": ""}, clear=False
+            ):
+                return summarize_flutter_tests.main(
+                    [events, "--max-active-ms", "20000", *extra_args]
+                )
+
+    def test_relative_limit_absorbs_a_shared_runner_slowdown(self):
+        # Ten suites are all 15-24 s: a slow runner, not one slow file.
+        active_ms = [
+            24000,
+            22000,
+            21000,
+            20500,
+            20000,
+            19000,
+            18000,
+            17000,
+            16000,
+            15000,
+            5000,
+            4000,
+        ]
+        self.assertEqual(
+            self._run_gate(
+                active_ms,
+                "--max-active-top-factor",
+                "2.0",
+                "--top-count",
+                "10",
+            ),
+            0,
+        )
+        # The absolute limit alone still rejects the same run.
+        self.assertEqual(self._run_gate(active_ms), 1)
+
+    def test_relative_limit_still_fails_a_suite_that_outruns_its_peers(self):
+        active_ms = [60000, 15000] + [10000] * 10
+        self.assertEqual(
+            self._run_gate(
+                active_ms,
+                "--max-active-top-factor",
+                "2.0",
+                "--top-count",
+                "10",
+            ),
+            1,
+        )
+
+    def test_relative_limit_requires_a_full_baseline_population(self):
+        self.assertEqual(
+            self._run_gate(
+                [25000, 24000],
+                "--max-active-top-factor",
+                "2.0",
+                "--top-count",
+                "10",
+            ),
+            1,
+        )
+
     def test_reporting_error_does_not_replace_the_flutter_exit_status(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             summary_path = os.path.join(temporary_directory, "summary.md")

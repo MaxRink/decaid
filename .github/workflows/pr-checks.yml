@@ -274,13 +274,20 @@ jobs:
             flutter test --no-pub --machine --concurrency=4 | \
             tee build/test-results/flutter-events.json
 
+      # Shared runners vary enough that a fixed per-file wall-time limit
+      # trips on suites that are merely slow together. Keep the 20 s absolute
+      # floor, and also allow up to 2x the median active time of the 10
+      # slowest suites in the same run: a global slowdown scales the limit,
+      # while one suite regressing against its peers still fails the gate.
       - name: Gate slow test suites
         if: ${{ success() && hashFiles('build/test-results/flutter-events.json') != '' }}
         shell: bash
         run: |
           python3 tool/ci/summarize_flutter_tests.py \
             build/test-results/flutter-events.json \
-            --max-active-ms 20000
+            --max-active-ms 20000 \
+            --max-active-top-factor 2.0 \
+            --top-count 10
 
       - name: Summarize Flutter tests
         if: ${{ always() && hashFiles('build/test-results/flutter-events.json') != '' }}
